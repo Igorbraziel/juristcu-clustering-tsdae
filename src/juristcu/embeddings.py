@@ -5,6 +5,7 @@
 - R3: BERTimbau após o TSDAE, com o pooling CLS salvo no modelo.
 - R4: multilingual-e5-small com o prefixo "query: ".
 - Todas as representações passam por l2_normalize antes do agrupamento.
+- Fusão R1+R3 (bônus exploratório): concatenação ponderada de blocos normalizados.
 """
 
 from __future__ import annotations
@@ -143,3 +144,46 @@ def l2_normalize(x: np.ndarray) -> np.ndarray:
     """
     norms = np.linalg.norm(x, axis=1, keepdims=True)
     return x / np.where(norms == 0, 1, norms)
+
+
+def fuse_representations(
+    blocks: Sequence[np.ndarray],
+    weights: Sequence[float] | None = None,
+) -> np.ndarray:
+    """Concatena representações normalizadas, cada uma com o seu peso.
+
+    Cada bloco passa por l2_normalize e é multiplicado pela raiz do seu peso. Com pesos que
+    somam 1, as linhas do resultado têm norma 1.
+
+    Args:
+        blocks: Matrizes com as mesmas linhas, uma por representação.
+        weights: Peso de cada bloco, não negativo. None usa pesos iguais.
+
+    Returns:
+        Matriz (n_linhas, soma das dimensões dos blocos).
+
+    Raises:
+        ValueError: Se não houver blocos, se o número de linhas divergir, se o número de pesos
+            divergir do número de blocos, se algum peso for negativo ou se a soma não for 1.
+
+    Note:
+        - O quadrado da distância euclidiana entre duas linhas é a soma ponderada dos quadrados
+          das distâncias em cada bloco. Com linhas de norma 1, equivale a 2 vezes a média
+          ponderada de (1 - cosseno) em cada bloco.
+        - A normalização por bloco impede que o bloco de maior dimensão domine a distância.
+    """
+    if not blocks:
+        raise ValueError("blocks está vazio. Informe ao menos uma representação.")
+    n_rows = {block.shape[0] for block in blocks}
+    if len(n_rows) != 1:
+        raise ValueError(f"Os blocos têm números de linhas diferentes: {sorted(n_rows)}.")
+    if weights is None:
+        weights = [1 / len(blocks)] * len(blocks)
+    if len(weights) != len(blocks):
+        raise ValueError(f"Foram dados {len(weights)} pesos para {len(blocks)} blocos.")
+    if any(weight < 0 for weight in weights):
+        raise ValueError(f"Os pesos não podem ser negativos: {list(weights)}.")
+    if not np.isclose(sum(weights), 1):
+        raise ValueError(f"Os pesos devem somar 1; somam {sum(weights)}.")
+    pairs = zip(blocks, weights, strict=True)
+    return np.hstack([np.sqrt(weight) * l2_normalize(block) for block, weight in pairs])

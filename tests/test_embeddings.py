@@ -98,6 +98,72 @@ def test_l2_normalize_does_not_change_input() -> None:
     np.testing.assert_array_equal(x, [[3.0, 4.0]])
 
 
+# Fusão R1+R3
+
+
+def _blocks() -> tuple[np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(0)
+    return rng.normal(size=(12, 3)), 10 * rng.normal(size=(12, 7))
+
+
+def test_fuse_concatenates_blocks_with_unit_rows() -> None:
+    a, b = _blocks()
+    fused = embeddings.fuse_representations([a, b])
+    assert fused.shape == (12, 10)
+    np.testing.assert_allclose(np.linalg.norm(fused, axis=1), 1.0)
+
+
+def test_fuse_distance_is_weighted_mean_of_block_distances() -> None:
+    a, b = _blocks()
+    weights = (0.3, 0.7)
+    fused = embeddings.fuse_representations([a, b], weights)
+    na, nb = embeddings.l2_normalize(a), embeddings.l2_normalize(b)
+
+    def squared_distance(x: np.ndarray) -> float:
+        return float(np.sum((x[0] - x[1]) ** 2))
+
+    expected = weights[0] * squared_distance(na) + weights[1] * squared_distance(nb)
+    assert squared_distance(fused) == pytest.approx(expected)
+
+
+def test_fuse_ignores_block_scale() -> None:
+    a, b = _blocks()
+    np.testing.assert_allclose(
+        embeddings.fuse_representations([a, b]),
+        embeddings.fuse_representations([5 * a, 0.1 * b]),
+    )
+
+
+def test_fuse_with_single_block_equals_l2_normalize() -> None:
+    a, _ = _blocks()
+    np.testing.assert_allclose(embeddings.fuse_representations([a]), embeddings.l2_normalize(a))
+
+
+@pytest.mark.parametrize(
+    ("weights", "message"),
+    [
+        ((1.0,), "pesos para"),
+        ((1.5, -0.5), "negativos"),
+        ((0.5, 0.6), "somar 1"),
+    ],
+)
+def test_fuse_rejects_invalid_weights(weights: tuple[float, ...], message: str) -> None:
+    a, b = _blocks()
+    with pytest.raises(ValueError, match=message):
+        embeddings.fuse_representations([a, b], weights)
+
+
+def test_fuse_rejects_mismatched_rows() -> None:
+    a, b = _blocks()
+    with pytest.raises(ValueError, match="linhas"):
+        embeddings.fuse_representations([a, b[:5]])
+
+
+def test_fuse_rejects_empty_blocks() -> None:
+    with pytest.raises(ValueError, match="vazio"):
+        embeddings.fuse_representations([])
+
+
 # Modelos de frases
 
 

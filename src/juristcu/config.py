@@ -70,6 +70,8 @@ ENCODE_MAX_SEQ_LENGTH = 256
 ENCODE_BATCH_SIZE = 64
 # Nomes das representações salvas, na ordem das tabelas. R3 aparece uma vez por semente.
 REPRESENTATION_NAMES = ("R1", "R2", "R2-CLS", "R3-seed0", "R3-seed1", "R3-seed2", "R4")
+# Fusão R1+R3 (bônus exploratório): pesos de R1 e R3, fixados antes da execução.
+FUSION_WEIGHTS = (0.5, 0.5)
 
 
 @dataclass(frozen=True)
