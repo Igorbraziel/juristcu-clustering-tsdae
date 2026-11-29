@@ -5,26 +5,36 @@
 - Projeção UMAP em 2 dimensões e HDBSCAN como extra opcional.
 - Tabelas das atribuições, das varreduras e do k de maior silhueta, prontas para CSV.
 - Retomada da varredura a partir da tabela gravada.
+- Fusão por posição (RRF) em um grafo de vizinhos e agrupamento espectral (bônus exploratório).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from scipy import sparse
+from scipy.linalg import qr, svd
+from scipy.sparse.linalg import eigsh
 from sklearn.cluster import HDBSCAN, KMeans
 
 from juristcu import evaluation
 from juristcu.config import (
+    GRAPH_NEIGHBORS,
     HDBSCAN_MIN_CLUSTER_SIZE,
     K_RANGE,
     KMEANS_N_INIT,
+    RRF_DEPTH,
+    RRF_K,
     SEED,
     UMAP_MIN_DIST,
     UMAP_N_COMPONENTS,
     UMAP_N_NEIGHBORS,
 )
+
+# Linhas por bloco no cálculo das similaridades, para limitar a memória.
+_NEIGHBOR_BATCH = 2_000
 
 
 def run_kmeans(
@@ -155,6 +165,144 @@ def run_hdbscan(
     """
     model = HDBSCAN(min_cluster_size=min_cluster_size, copy=True)
     return model.fit_predict(x_2d)
+
+
+def nearest_neighbors(x: np.ndarray, depth: int = RRF_DEPTH) -> np.ndarray:
+    """Ranqueia os vizinhos mais próximos de cada linha pelo cosseno.
+
+    Args:
+        x: Representação normalizada, uma linha por documento.
+        depth: Número de vizinhos por linha.
+
+    Returns:
+        Matriz (n_linhas, depth) de índices, do vizinho mais próximo ao mais distante.
+        A própria linha não entra na lista.
+
+    Raises:
+        ValueError: Se depth não estiver entre 1 e n_linhas - 1.
+
+    Note:
+        - Com linhas de norma 1, o produto interno é o cosseno.
+        - As similaridades são calculadas em blocos de linhas, para limitar a memória.
+    """
+    n = x.shape[0]
+    if not 1 <= depth < n:
+        raise ValueError(f"depth deve estar entre 1 e {n - 1}; recebido {depth}.")
+    neighbors = np.empty((n, depth), dtype=np.int64)
+    for start in range(0, n, _NEIGHBOR_BATCH):
+        stop = min(start + _NEIGHBOR_BATCH, n)
+        sims = x[start:stop] @ x.T
+        sims[np.arange(stop - start), np.arange(start, stop)] = -np.inf
+        top = np.argpartition(-sims, depth - 1, axis=1)[:, :depth]
+        order = np.argsort(-np.take_along_axis(sims, top, axis=1), axis=1, kind="stable")
+        neighbors[start:stop] = np.take_along_axis(top, order, axis=1)
+    return neighbors
+
+
+def rrf_graph(
+    rankings: Sequence[np.ndarray],
+    n_edges: int = GRAPH_NEIGHBORS,
+    rrf_k: int = RRF_K,
+) -> sparse.csr_matrix:
+    """Monta um grafo de vizinhos com a fusão por posição (RRF).
+
+    Cada vizinho na posição r (a partir de 1) de uma lista recebe a nota 1 / (rrf_k + r).
+    As notas de um mesmo par somam-se entre as listas.
+
+    Args:
+        rankings: Matrizes (n_linhas, profundidade) de nearest_neighbors, uma por representação.
+        n_edges: Número de arestas de maior nota mantidas por linha.
+        rrf_k: Constante do RRF.
+
+    Returns:
+        Matriz esparsa (n_linhas, n_linhas), simétrica, com a média das notas nos dois sentidos.
+
+    Raises:
+        ValueError: Se não houver listas, se as listas tiverem números de linhas diferentes ou se
+            n_edges não for positivo.
+
+    Note:
+        - O RRF usa só as posições. Dispensa calibrar a escala das similaridades de cada
+          representação.
+        - Com uma só lista, o grafo serve de base para medir o efeito da fusão.
+    """
+    if not rankings:
+        raise ValueError("rankings está vazio. Informe ao menos uma lista de vizinhos.")
+    n_rows = {ranking.shape[0] for ranking in rankings}
+    if len(n_rows) != 1:
+        raise ValueError(f"As listas têm números de linhas diferentes: {sorted(n_rows)}.")
+    if n_edges < 1:
+        raise ValueError(f"n_edges deve ser positivo; recebido {n_edges}.")
+    n = n_rows.pop()
+    rows, cols, scores = [], [], []
+    for ranking in rankings:
+        depth = ranking.shape[1]
+        rows.append(np.repeat(np.arange(n), depth))
+        cols.append(ranking.ravel())
+        scores.append(np.tile(1 / (rrf_k + np.arange(1, depth + 1)), n))
+    fused = sparse.csr_matrix(
+        (np.concatenate(scores), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n)
+    )
+    fused.sum_duplicates()
+    fused.sort_indices()
+    kept_rows, kept_cols, kept_scores = [], [], []
+    for i in range(n):
+        start, stop = fused.indptr[i], fused.indptr[i + 1]
+        # Ordem estável sobre índices crescentes: em empate, prevalece o menor índice.
+        order = np.argsort(-fused.data[start:stop], kind="stable")[:n_edges]
+        kept_rows.append(np.full(len(order), i))
+        kept_cols.append(fused.indices[start:stop][order])
+        kept_scores.append(fused.data[start:stop][order])
+    kept = sparse.csr_matrix(
+        (np.concatenate(kept_scores), (np.concatenate(kept_rows), np.concatenate(kept_cols))),
+        shape=(n, n),
+    )
+    return ((kept + kept.T) / 2).tocsr()
+
+
+def run_spectral(graph: sparse.spmatrix, k: int, seed: int = SEED) -> np.ndarray:
+    """Agrupa os nós de um grafo com agrupamento espectral.
+
+    Segue o SpectralClustering do scikit-learn com assign_labels="cluster_qr": os k autovetores
+    de maior autovalor da afinidade normalizada D^(-1/2) A D^(-1/2), divididos pela raiz do
+    grau, e a atribuição dos grupos por cluster_qr.
+
+    Args:
+        graph: Matriz de afinidade simétrica e não negativa, sem nós isolados.
+        k: Número de grupos.
+        seed: Semente do vetor inicial do cálculo dos autovetores.
+
+    Returns:
+        Grupo de cada nó, com valores inteiros de 0 a k - 1.
+
+    Raises:
+        ValueError: Se algum nó não tiver arestas.
+
+    Note:
+        - Os maiores autovetores da afinidade normalizada são os menores do laplaciano
+          normalizado. O cálculo direto, com eigsh(which="LA"), evita a inversão com
+          deslocamento do scikit-learn, lenta em grafos grandes.
+        - cluster_qr atribui os grupos sem k-means. Não depende de reinícios aleatórios.
+    """
+    degree = np.asarray(graph.sum(axis=1)).ravel()
+    if (degree <= 0).any():
+        raise ValueError("O grafo tem nós sem arestas.")
+    scale = sparse.diags(1 / np.sqrt(degree))
+    normalized = scale @ graph @ scale
+    v0 = np.random.default_rng(seed).uniform(-1, 1, graph.shape[0])
+    _, vectors = eigsh(normalized, k=k, which="LA", v0=v0)
+    return _cluster_qr(vectors / np.sqrt(degree)[:, None])
+
+
+def _cluster_qr(vectors: np.ndarray) -> np.ndarray:
+    """Atribui cada linha a um grupo pela fatoração QR com pivoteamento.
+
+    Reproduz sklearn.cluster._spectral.cluster_qr.
+    """
+    k = vectors.shape[1]
+    _, _, pivots = qr(vectors.T, pivoting=True)
+    left, _, right = svd(vectors[pivots[:k], :].T)
+    return np.abs(vectors @ (left @ right.conj())).argmax(axis=1)
 
 
 def assignments_table(preds: Mapping[str, np.ndarray], documents: np.ndarray) -> pd.DataFrame:

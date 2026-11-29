@@ -334,3 +334,127 @@ def test_completed_sweeps_round_trips_sweep_table(blobs: tuple[np.ndarray, np.nd
     original = {"R1": clustering.silhouette_sweep(x, range(2, 5), seed=0)}
     restored = clustering.completed_sweeps(clustering.sweep_table(original), ["R1"], range(2, 5))
     pd.testing.assert_frame_equal(restored["R1"], original["R1"])
+
+
+# Fusão por posição (RRF) e agrupamento espectral
+
+
+def _unit(x: np.ndarray) -> np.ndarray:
+    return x / np.linalg.norm(x, axis=1, keepdims=True)
+
+
+def test_nearest_neighbors_matches_brute_force() -> None:
+    x = _unit(np.random.default_rng(0).normal(size=(50, 6)))
+    sims = x @ x.T
+    np.fill_diagonal(sims, -np.inf)
+    expected = np.argsort(-sims, axis=1, kind="stable")[:, :7]
+    np.testing.assert_array_equal(clustering.nearest_neighbors(x, depth=7), expected)
+
+
+def test_nearest_neighbors_excludes_self() -> None:
+    x = _unit(np.random.default_rng(1).normal(size=(30, 4)))
+    neighbors = clustering.nearest_neighbors(x, depth=5)
+    assert neighbors.shape == (30, 5)
+    assert not (neighbors == np.arange(30)[:, None]).any()
+
+
+def test_nearest_neighbors_does_not_depend_on_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    x = _unit(np.random.default_rng(2).normal(size=(40, 5)))
+    full = clustering.nearest_neighbors(x, depth=6)
+    monkeypatch.setattr(clustering, "_NEIGHBOR_BATCH", 7)
+    np.testing.assert_array_equal(clustering.nearest_neighbors(x, depth=6), full)
+
+
+@pytest.mark.parametrize("depth", [0, 10])
+def test_nearest_neighbors_rejects_invalid_depth(depth: int) -> None:
+    x = _unit(np.random.default_rng(3).normal(size=(10, 3)))
+    with pytest.raises(ValueError, match="depth"):
+        clustering.nearest_neighbors(x, depth=depth)
+
+
+def test_rrf_graph_scores_single_ranking_by_position() -> None:
+    ranking = np.array([[1, 2], [0, 2], [0, 1]])
+    graph = clustering.rrf_graph([ranking], n_edges=2, rrf_k=60).toarray()
+    # Notas antes da simetrização: 1/61 para o primeiro vizinho e 1/62 para o segundo.
+    directed = np.array([[0, 1 / 61, 1 / 62], [1 / 61, 0, 1 / 62], [1 / 61, 1 / 62, 0]])
+    np.testing.assert_allclose(graph, (directed + directed.T) / 2)
+
+
+def test_rrf_graph_sums_scores_across_rankings() -> None:
+    ranking = np.array([[1, 2], [0, 2], [0, 1]])
+    single = clustering.rrf_graph([ranking], n_edges=2).toarray()
+    double = clustering.rrf_graph([ranking, ranking], n_edges=2).toarray()
+    np.testing.assert_allclose(double, 2 * single)
+
+
+def test_rrf_graph_prefers_neighbors_ranked_by_both_lists() -> None:
+    # O documento 2 é o segundo nas duas listas; o 1 e o 3 aparecem em uma só.
+    a = np.array([[1, 2], [0, 2], [0, 1], [0, 1]])
+    b = np.array([[3, 2], [0, 2], [0, 1], [0, 1]])
+    graph = clustering.rrf_graph([a, b], n_edges=1)
+    assert graph[0].toarray().argmax() == 2
+
+
+def test_rrf_graph_is_symmetric_and_limits_edges() -> None:
+    x = _unit(np.random.default_rng(4).normal(size=(40, 5)))
+    rankings = [
+        clustering.nearest_neighbors(x, depth=10),
+        clustering.nearest_neighbors(-x, depth=10),
+    ]
+    graph = clustering.rrf_graph(rankings, n_edges=4)
+    assert (abs(graph - graph.T) > 1e-12).nnz == 0
+    assert (graph.data > 0).all()
+    assert graph.diagonal().sum() == 0
+
+
+def test_rrf_graph_rejects_invalid_input() -> None:
+    ranking = np.array([[1], [0]])
+    with pytest.raises(ValueError, match="vazio"):
+        clustering.rrf_graph([])
+    with pytest.raises(ValueError, match="linhas"):
+        clustering.rrf_graph([ranking, np.array([[1], [0], [0]])])
+    with pytest.raises(ValueError, match="n_edges"):
+        clustering.rrf_graph([ranking], n_edges=0)
+
+
+def _directions() -> tuple[np.ndarray, np.ndarray]:
+    # Quatro direções ortogonais com ruído pequeno: grupos bem separados pelo cosseno.
+    rng = np.random.default_rng(5)
+    labels = np.repeat(np.arange(4), 25)
+    x = np.eye(20)[labels] + 0.05 * rng.normal(size=(100, 20))
+    return _unit(x), labels
+
+
+def test_run_spectral_recovers_groups() -> None:
+    x, labels = _directions()
+    graph = clustering.rrf_graph([clustering.nearest_neighbors(x, depth=10)])
+    preds = clustering.run_spectral(graph, k=4, seed=0)
+    assert adjusted_rand_score(labels, preds) == pytest.approx(1.0)
+
+
+def test_run_spectral_is_deterministic() -> None:
+    x, _ = _directions()
+    graph = clustering.rrf_graph([clustering.nearest_neighbors(x, depth=10)])
+    np.testing.assert_array_equal(
+        clustering.run_spectral(graph, k=4, seed=0), clustering.run_spectral(graph, k=4, seed=0)
+    )
+
+
+def test_run_spectral_agrees_with_scikit_learn() -> None:
+    from sklearn.cluster import SpectralClustering
+
+    x, _ = _directions()
+    graph = clustering.rrf_graph([clustering.nearest_neighbors(x, depth=10)])
+    reference = SpectralClustering(
+        n_clusters=4, affinity="precomputed", assign_labels="cluster_qr", random_state=0
+    ).fit_predict(graph)
+    preds = clustering.run_spectral(graph, k=4, seed=0)
+    assert adjusted_rand_score(reference, preds) == pytest.approx(1.0)
+
+
+def test_run_spectral_rejects_isolated_nodes() -> None:
+    from scipy import sparse
+
+    graph = sparse.csr_matrix(np.array([[0, 1, 0], [1, 0, 0], [0, 0, 0]], dtype=float))
+    with pytest.raises(ValueError, match="sem arestas"):
+        clustering.run_spectral(graph, k=2)

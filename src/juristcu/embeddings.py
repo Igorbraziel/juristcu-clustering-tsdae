@@ -5,7 +5,8 @@
 - R3: BERTimbau após o TSDAE, com o pooling CLS salvo no modelo.
 - R4: multilingual-e5-small com o prefixo "query: ".
 - Todas as representações passam por l2_normalize antes do agrupamento.
-- Fusão R1+R3 (bônus exploratório): concatenação ponderada de blocos normalizados.
+- Fusão R1+R3 (bônus exploratório): concatenação ponderada de blocos normalizados,
+  com centralização opcional de cada bloco.
 """
 
 from __future__ import annotations
@@ -146,9 +147,26 @@ def l2_normalize(x: np.ndarray) -> np.ndarray:
     return x / np.where(norms == 0, 1, norms)
 
 
+def center_columns(x: np.ndarray) -> np.ndarray:
+    """Subtrai de cada coluna a sua média.
+
+    Args:
+        x: Matriz com uma linha por documento.
+
+    Returns:
+        Matriz do mesmo formato, com média zero em cada coluna.
+
+    Note:
+        Remove a direção comum a todos os vetores. Em representações concentradas num cone
+        estreito, essa direção infla o cosseno entre quaisquer dois documentos.
+    """
+    return x - x.mean(axis=0, keepdims=True)
+
+
 def fuse_representations(
     blocks: Sequence[np.ndarray],
     weights: Sequence[float] | None = None,
+    center: bool = False,
 ) -> np.ndarray:
     """Concatena representações normalizadas, cada uma com o seu peso.
 
@@ -158,6 +176,7 @@ def fuse_representations(
     Args:
         blocks: Matrizes com as mesmas linhas, uma por representação.
         weights: Peso de cada bloco, não negativo. None usa pesos iguais.
+        center: Se True, aplica center_columns a cada bloco antes da normalização.
 
     Returns:
         Matriz (n_linhas, soma das dimensões dos blocos).
@@ -171,6 +190,8 @@ def fuse_representations(
           das distâncias em cada bloco. Com linhas de norma 1, equivale a 2 vezes a média
           ponderada de (1 - cosseno) em cada bloco.
         - A normalização por bloco impede que o bloco de maior dimensão domine a distância.
+        - Sem centralização, um bloco com vetores concentrados numa direção comum varia menos
+          e pesa menos no k-means. A centralização dá a cada bloco a mesma variância total.
     """
     if not blocks:
         raise ValueError("blocks está vazio. Informe ao menos uma representação.")
@@ -185,5 +206,7 @@ def fuse_representations(
         raise ValueError(f"Os pesos não podem ser negativos: {list(weights)}.")
     if not np.isclose(sum(weights), 1):
         raise ValueError(f"Os pesos devem somar 1; somam {sum(weights)}.")
+    if center:
+        blocks = [center_columns(block) for block in blocks]
     pairs = zip(blocks, weights, strict=True)
     return np.hstack([np.sqrt(weight) * l2_normalize(block) for block, weight in pairs])

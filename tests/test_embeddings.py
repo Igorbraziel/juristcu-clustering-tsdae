@@ -164,6 +164,53 @@ def test_fuse_rejects_empty_blocks() -> None:
         embeddings.fuse_representations([])
 
 
+def test_center_columns_gives_zero_mean_without_changing_input() -> None:
+    a, _ = _blocks()
+    original = a.copy()
+    centered = embeddings.center_columns(a + 3.0)
+    np.testing.assert_allclose(centered.mean(axis=0), 0.0, atol=1e-12)
+    np.testing.assert_array_equal(a, original)
+
+
+def test_fuse_with_center_matches_manual_steps() -> None:
+    a, b = _blocks()
+    weights = (0.3, 0.7)
+    manual = np.hstack(
+        [
+            np.sqrt(weights[0]) * embeddings.l2_normalize(a - a.mean(axis=0)),
+            np.sqrt(weights[1]) * embeddings.l2_normalize(b - b.mean(axis=0)),
+        ]
+    )
+    fused = embeddings.fuse_representations([a, b], weights, center=True)
+    np.testing.assert_allclose(fused, manual)
+
+
+def test_fuse_with_center_ignores_common_offset() -> None:
+    a, b = _blocks()
+    shifted = [a + np.arange(3), b - 50.0]
+    np.testing.assert_allclose(
+        embeddings.fuse_representations(shifted, center=True),
+        embeddings.fuse_representations([a, b], center=True),
+    )
+
+
+def _variance_shares(fused: np.ndarray, split: int) -> tuple[float, float]:
+    left = fused[:, :split].var(axis=0).sum()
+    right = fused[:, split:].var(axis=0).sum()
+    return left / (left + right), right / (left + right)
+
+
+def test_fuse_with_center_balances_a_concentrated_block() -> None:
+    rng = np.random.default_rng(1)
+    spread = rng.normal(size=(300, 5))
+    # Bloco concentrado num cone: uma direção comum domina todos os vetores.
+    cone = rng.normal(size=(300, 5)) + np.array([6.0, 0, 0, 0, 0])
+    plain = _variance_shares(embeddings.fuse_representations([spread, cone]), 5)
+    centered = _variance_shares(embeddings.fuse_representations([spread, cone], center=True), 5)
+    assert plain[1] < 0.2
+    assert centered[1] == pytest.approx(0.5, abs=0.05)
+
+
 # Modelos de frases
 
 

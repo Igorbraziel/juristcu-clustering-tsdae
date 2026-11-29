@@ -72,6 +72,13 @@ ENCODE_BATCH_SIZE = 64
 REPRESENTATION_NAMES = ("R1", "R2", "R2-CLS", "R3-seed0", "R3-seed1", "R3-seed2", "R4")
 # Fusão R1+R3 (bônus exploratório): pesos de R1 e R3, fixados antes da execução.
 FUSION_WEIGHTS = (0.5, 0.5)
+# Fusão por posição (RRF) e agrupamento espectral, também exploratórios.
+# Constante do RRF: valor padrão da literatura de busca híbrida.
+RRF_K = 60
+# Vizinhos mais próximos ranqueados em cada representação.
+RRF_DEPTH = 100
+# Arestas mantidas por documento no grafo, antes da simetrização.
+GRAPH_NEIGHBORS = 30
 
 
 @dataclass(frozen=True)
