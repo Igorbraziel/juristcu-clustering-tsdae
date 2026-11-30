@@ -63,7 +63,7 @@ Exemplo:
 ## Notebooks e Colab
 
 - Apenas `00_overview.ipynb` mantém saídas. Os demais são salvos limpos.
-- No Colab, instalar com `uv pip install --system --no-sources`.
+- No Colab, instalar com `uv pip install --system --no-config --no-sources`.
 - Nunca usar `uv sync` nem `requirements.txt` no Colab.
 - Representações e modelos ficam no Google Drive, nunca no git.
 - Nenhum token em notebook. Usar Colab Secrets.

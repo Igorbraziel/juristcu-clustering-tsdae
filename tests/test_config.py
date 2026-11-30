@@ -1,4 +1,4 @@
-"""Confere as constantes de config.py com o protocolo do estudo."""
+"""Confere as constantes de config.py."""
 
 import dataclasses
 

@@ -11,7 +11,7 @@ Os grupos do k-means são avaliados com NMI, ARI e silhueta; as áreas atribuíd
 | [`03_clustering`](notebooks/03_clustering.ipynb) | k-means, silhueta por k, UMAP e HDBSCAN | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Igorbraziel/juristcu-clustering-tsdae/blob/main/notebooks/03_clustering.ipynb) |
 | [`04_evaluation`](notebooks/04_evaluation.ipynb) | Métricas, testes de hipóteses e figuras | [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Igorbraziel/juristcu-clustering-tsdae/blob/main/notebooks/04_evaluation.ipynb) |
 
-O protocolo do estudo está em [docs/protocol.md](docs/protocol.md). Ele foi congelado em 16/11/2026, na tag `preregistro`, antes dos experimentos.
+O protocolo do estudo está em [docs/protocol.md](docs/protocol.md). Ele foi congelado em 16/11/2026, na tag `preregistro`, antes de qualquer avaliação com rótulos.
 Desvios e decisões de implementação ficam em [docs/decisions.md](docs/decisions.md).
 
 ## 1. Pergunta de pesquisa
@@ -107,14 +107,16 @@ Tabela de hipóteses (diferença de NMI, bootstrap pareado com 1.000 reamostrage
 - A silhueta é baixa em todas as representações (no máximo 0,075).
 - Nos termos característicos de R3, Pessoal se divide em dois grupos quase puros (98% e 97%), e Direito Processual forma um grupo com 89% dos documentos.
 
-Figuras: [projeções UMAP](results/figures/umap_by_area.png) e [silhueta por k](results/figures/silhouette_by_k.png).
+![Projeções UMAP coloridas por área](results/figures/umap_by_area.png)
+
+![Silhueta em função de k, por representação](results/figures/silhouette_by_k.png)
 Detalhes, análise por tema e HDBSCAN: notebook [`00_overview`](notebooks/00_overview.ipynb).
 
 Na análise por tema, a NMI tem viés positivo com 144 grupos, e o IC percentil fica acima da estimativa. As decisões sobre H1 e H2, por área, não são afetadas. Ver [decisions.md](docs/decisions.md).
 
 ## 5. Conclusões
 
-Os critérios de interpretação foram definidos antes dos experimentos, no [protocolo](docs/protocol.md#10-interpretação-dos-cenários).
+Os critérios de interpretação foram definidos antes da avaliação com rótulos, no [protocolo](docs/protocol.md#10-interpretação-dos-cenários).
 
 - O treinamento sem rótulos no próprio acervo (TSDAE) agrega valor ao BERTimbau, mesmo com o pooling igualado.
 - Só o modelo adaptado ao acervo supera o TF-IDF com SVD. O modelo geral pronto (R4) fica abaixo dele.
@@ -146,7 +148,7 @@ O treinamento sem rótulos no próprio acervo melhora um modelo de linguagem em 
 ### No Colab
 
 1. Abrir o notebook pelo selo da tabela no início deste arquivo.
-2. Executar a célula de configuração. Ela clona o repositório, instala o pacote e monta o Google Drive (exceto no 04).
+2. Executar a célula de configuração. Ela clona o repositório, instala o pacote e monta o Google Drive (exceto no 00 e no 04).
 3. Seguir a ordem 01 → 02 → 03 → 04 → 00.
 4. O notebook 02 exige GPU: Ambiente de execução → Alterar o tipo de ambiente de execução → GPU T4.
 
@@ -154,7 +156,7 @@ Observações:
 
 - O 03 não requer GPU, mas a varredura de k leva várias horas em CPU.
 - O grupo executou o 03 localmente. Ver [docs/decisions.md](docs/decisions.md).
-- As tabelas do 03 ficam versionadas em `results/tables/`. O 04 lê apenas essas tabelas e não precisa do Drive.
+- As tabelas do 03 ficam versionadas em `results/tables/`. O 04 e o 00 leem apenas essas tabelas e não precisam do Drive.
 
 Artefatos no Google Drive:
 
@@ -170,6 +172,7 @@ Artefatos no Google Drive:
 uv sync                      # cria o ambiente (exige uv >= 0.13)
 uv run pytest                # executa os testes
 uv run pre-commit install    # instala os hooks do git
+uv run pre-commit run --all-files  # lint, formatação e notebooks
 ```
 
 > **Aviso.** O `requirements.txt` é apenas referência das versões do ambiente local.

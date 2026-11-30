@@ -81,11 +81,8 @@ Observações:
 
 ## Implementação de funções
 
-- As funções do esqueleto levantam `NotImplementedError`.
-- Quando uma função do esqueleto já tem teste, esse teste está marcado com `xfail`.
-- Funções sem teste recebem um arquivo de teste novo em `tests/`, junto com a implementação.
-- Ao implementar uma função, remover o marcador `xfail` do teste correspondente.
-- Com `xfail_strict = true`, um teste que passa com o marcador aparece como XPASS e falha o CI.
+- Toda função nova em `src/juristcu/` vem com teste em `tests/`.
+- Os testes não usam GPU nem baixam modelos ou dados.
 
 ## Dependências
 
